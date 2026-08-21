@@ -147,14 +147,14 @@ def _apply_event(engine: QueueEngine, data: dict[str, Any]) -> None:
     messages = data.get("messages", [])
     removed_offsets = data.get("removed_offsets", [])
     next_offset = data["next_offset"]
-    expired_original_through = data.get("expired_original_through", 0)
+    expired_original_offsets = data.get("expired_original_offsets", [])
     idempotency = data.get("idempotency", {})
     if not isinstance(messages, list) or not isinstance(removed_offsets, list):
         raise QueueError("invalid WAL delta collections")
     engine.apply_stored_messages(messages)
     engine.remove_stored_offsets(removed_offsets)
     engine.next_offset = next_offset
-    engine.expired_original_through = expired_original_through
+    engine.expired_original_offsets.update(expired_original_offsets)
     for key, entry in idempotency.items():
         engine.idempotency[key] = (entry["fingerprint"], entry["message_id"])
     # Validate the complete reconstructed state after every event.

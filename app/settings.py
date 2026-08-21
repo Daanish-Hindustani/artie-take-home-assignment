@@ -21,11 +21,10 @@ class Settings:
             max_message_bytes = int(raw_max)
         except ValueError as exc:
             raise ValueError("QUEUEMAXXING_MAX_MESSAGE_BYTES must be an integer") from exc
-        if not 1 <= max_message_bytes <= 16 * 1024 * 1024:
-            raise ValueError("QUEUEMAXXING_MAX_MESSAGE_BYTES must be 1-16777216")
+        if not 1 <= max_message_bytes <= 262_144:
+            raise ValueError("QUEUEMAXXING_MAX_MESSAGE_BYTES must be 1-262144")
         return cls(
             data_dir=data_dir,
             max_message_bytes=max_message_bytes,
             log_level=os.getenv("QUEUEMAXXING_LOG_LEVEL", "INFO").upper(),
         )
-

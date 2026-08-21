@@ -168,6 +168,29 @@ def test_active_messages_do_not_expire() -> None:
     assert queue.get_message(active.id) is active
 
 
+def test_out_of_order_retention_does_not_expire_an_older_active_original() -> None:
+    clock = FakeClock()
+    queue = QueueEngine(
+        QueueConfig(
+            name="jobs",
+            order=QueueOrder.FIFO,
+            priority_enabled=True,
+            message_retention_seconds=60,
+        ),
+        clock=clock,
+    )
+    older, _ = queue.enqueue("older-active", priority=0)
+    newer, _ = queue.enqueue("newer-completed", priority=10)
+    queue.lease_next()
+    queue.acknowledge(newer.id, newer.receipt_handle or "")
+    clock.advance(60)
+    assert queue.cleanup_retention() == [newer.offset]
+    copies = queue.replay(older.offset, older.offset)
+    assert [copy.replayed_from_offset for copy in copies] == [older.offset]
+    with pytest.raises(ReplayRangeExpired):
+        queue.replay(newer.offset, newer.offset)
+
+
 @pytest.mark.asyncio
 async def test_concurrent_consumers_never_share_a_lease() -> None:
     service = AsyncQueue(lifecycle_queue())

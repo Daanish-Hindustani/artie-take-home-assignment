@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Operate Queuemaxxing queues from a durable local dashboard.">
+    <title>Queuemaxxing</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230b0c0c'/%3E%3Cpath d='M8 8v16h16M12 12h12M12 17h9' fill='none' stroke='%23ff6400' stroke-width='3'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Queuemaxxing home">QUEUEMAXXING</a>
+      <div class="server-state"><span class="live-dot"></span><span id="serverStatus">LIVE</span><span class="utc" id="utcClock"></span></div>
+    </header>
+
+    <div class="app-shell">
+      <aside class="queue-sidebar">
+        <div class="section-heading">
+          <h2>Queues</h2>
+          <button class="button button-outline button-small" id="openCreateQueue">+ Create queue</button>
+        </div>
+        <label class="search-field">
+          <span class="sr-only">Filter queues</span>
+          <input id="queueFilter" type="search" placeholder="Filter queues…">
+          <span>/</span>
+        </label>
+        <nav class="queue-list" id="queueList" aria-label="Queues"></nav>
+        <div class="sidebar-footer">
+          <button class="button button-ghost full-width" id="refreshQueues">↻ Refresh</button>
+          <small id="lastUpdated">Not yet updated</small>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <section class="queue-titlebar">
+          <div>
+            <p class="empty-copy" id="queueHint">Create or select a queue to begin.</p>
+            <h1 id="queueName">No queue selected</h1>
+            <div class="queue-flags" id="queueFlags"></div>
+          </div>
+          <button class="button button-ghost" id="manualRefresh">↻ Refresh data</button>
+        </section>
+
+        <section class="counter-strip" aria-label="Queue state counts">
+          <article><span>Available</span><strong id="countAvailable">0</strong><small>messages</small></article>
+          <article><span>Delayed</span><strong class="accent" id="countDelayed">0</strong><small>messages</small></article>
+          <article><span>In flight</span><strong class="blue" id="countInFlight">0</strong><small>messages</small></article>
+          <article><span>Completed</span><strong id="countCompleted">0</strong><small>messages</small></article>
+          <article><span>Dead</span><strong class="danger" id="countDead">0</strong><small>messages</small></article>
+        </section>
+
+        <section class="message-panel">
+          <div class="panel-heading">
+            <div><h2>Messages</h2><span>Offset order · newest state</span></div>
+            <label>State
+              <select id="stateFilter">
+                <option value="">All</option>
+                <option value="available">Available</option>
+                <option value="delayed">Delayed</option>
+                <option value="in_flight">In flight</option>
+                <option value="completed">Completed</option>
+                <option value="dead">Dead</option>
+              </select>
+            </label>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Offset</th><th>State</th><th>Priority</th><th>Attempts</th><th>Available</th><th>Payload</th><th></th></tr></thead>
+              <tbody id="messageRows"><tr><td colspan="7" class="empty-cell">No messages to show.</td></tr></tbody>
+            </table>
+          </div>
+          <div class="table-footer"><span id="messageRange">0 messages</span><button class="button button-ghost button-small" id="loadMore" hidden>Load more</button></div>
+        </section>
+
+        <section class="flow-panel">
+          <div class="panel-heading"><div><h2>Queue flow</h2><span>Live state</span></div></div>
+          <div class="flow-rail">
+            <div class="flow-node available"><i>↓</i><span>Available</span><strong id="flowAvailable">0</strong></div>
+            <b>→</b><div class="flow-node delayed"><i>◷</i><span>Delayed</span><strong id="flowDelayed">0</strong></div>
+            <b>→</b><div class="flow-node flight"><i>▶</i><span>In flight</span><strong id="flowInFlight">0</strong></div>
+            <b>→</b><div class="flow-node complete"><i>✓</i><span>Completed</span><strong id="flowCompleted">0</strong></div>
+            <b>→</b><div class="flow-node dead"><i>×</i><span>Dead</span><strong id="flowDead">0</strong></div>
+          </div>
+        </section>
+      </main>
+
+      <aside class="operations">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="publish" role="tab">Publish</button>
+          <button class="tab" data-tab="consume" role="tab">Consume</button>
+          <button class="tab" data-tab="replay" role="tab">Replay</button>
+        </div>
+
+        <section class="tab-panel active" data-panel="publish">
+          <h2>Publish message</h2>
+          <form id="publishForm">
+            <label>Payload (JSON)<textarea id="payloadInput" rows="8" spellcheck="false">{
+  "task": "resize-image",
+  "image_id": "img-42"
+}</textarea></label>
+            <div class="form-grid"><label>Priority<input id="priorityInput" type="number" value="0"></label><label>Delay (seconds)<input id="delayInput" type="number" min="0" max="604800" value="0"></label></div>
+            <label>Idempotency key <input id="idempotencyInput" maxlength="128" placeholder="Optional"></label>
+            <button class="button button-primary full-width" type="submit">Publish message</button>
+          </form>
+          <div class="subsection">
+            <h3>Producer burst</h3>
+            <div class="form-grid"><label>Producers<input id="producerCount" type="number" min="1" max="20" value="3"></label><label>Messages<input id="producerMessages" type="number" min="1" max="500" value="24"></label></div>
+            <button class="button button-outline full-width" id="startProducers">Run producer burst</button>
+          </div>
+        </section>
+
+        <section class="tab-panel" data-panel="consume">
+          <h2>Consume message</h2>
+          <div class="form-grid"><label>Wait timeout<input id="waitInput" type="number" min="0" max="30" value="1"></label><label>Visibility timeout<input id="visibilityInput" type="number" min="1" max="43200" value="30"></label></div>
+          <button class="button button-secondary full-width" id="consumeOne">Consume one</button>
+          <div class="delivery-box" id="deliveryBox"><p>No active browser delivery.</p></div>
+          <div class="delivery-actions">
+            <button class="button button-success" id="ackDelivery" disabled>ACK</button>
+            <button class="button button-outline" id="nackDelivery" disabled>NACK</button>
+            <button class="button button-secondary" id="extendDelivery" disabled>Extend lease</button>
+          </div>
+          <div class="subsection">
+            <h3>Consumer pool</h3>
+            <div class="form-grid"><label>Consumers<input id="consumerCount" type="number" min="1" max="20" value="3"></label><label>Work (ms)<input id="consumerWork" type="number" min="0" max="30000" value="400"></label></div>
+            <div class="split-actions"><button class="button button-secondary" id="startConsumers">Start consumers</button><button class="button button-ghost" id="stopConsumers" disabled>Stop</button></div>
+          </div>
+        </section>
+
+        <section class="tab-panel" data-panel="replay">
+          <h2>Replay originals</h2>
+          <p class="helper">Copy retained original messages into the active queue with new offsets.</p>
+          <form id="replayForm">
+            <div class="form-grid"><label>From offset<input id="fromOffset" type="number" min="1" value="1"></label><label>To offset<input id="toOffset" type="number" min="1" value="10"></label></div>
+            <button class="button button-primary full-width" type="submit">Replay range</button>
+          </form>
+          <div class="subsection">
+            <h3>Dead message redrive</h3>
+            <p class="helper">Use the Redrive action beside any dead message in the table.</p>
+          </div>
+        </section>
+
+        <section class="event-log">
+          <div class="panel-heading"><div><h2>Activity</h2><span id="activityCount">0 events</span></div><button class="button button-ghost button-small" id="clearActivity">Clear</button></div>
+          <ol id="activityLog"></ol>
+        </section>
+      </aside>
+    </div>
+
+    <footer><span><i class="live-dot"></i> Connected to <code id="serverUrl"></code></span><span>API: v1 · at-least-once</span></footer>
+
+    <dialog id="createQueueDialog">
+      <form method="dialog" id="createQueueForm">
+        <div class="dialog-heading"><div><h2>Create queue</h2><p>Ordering configuration is immutable.</p></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+        <label>Queue name<input id="newQueueName" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="image-jobs"></label>
+        <div class="form-grid"><label>Order<select id="newQueueOrder"><option value="fifo">FIFO</option><option value="lifo">LIFO</option></select></label><label class="checkbox-label"><input id="newQueuePriority" type="checkbox" checked> Priority enabled</label></div>
+        <div class="form-grid"><label>Default delay<input id="newQueueDelay" type="number" min="0" max="604800" value="0"></label><label>Visibility timeout<input id="newQueueVisibility" type="number" min="1" max="43200" value="30"></label></div>
+        <div class="form-grid"><label>Max attempts<input id="newQueueAttempts" type="number" min="1" max="100" value="5"></label><label>Retention seconds<input id="newQueueRetention" type="number" min="60" max="2592000" value="604800"></label></div>
+        <div class="dialog-actions"><button class="button button-ghost" value="cancel">Cancel</button><button class="button button-primary" id="confirmCreateQueue" value="default">Create queue</button></div>
+      </form>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

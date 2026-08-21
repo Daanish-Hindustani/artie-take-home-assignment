@@ -170,7 +170,11 @@ class AsyncQueue:
                     "messages": [],
                     "removed_offsets": removed,
                     "next_offset": self.engine.next_offset,
-                    "expired_original_through": self.engine.expired_original_through,
+                    "expired_original_offsets": [
+                        offset
+                        for offset in removed
+                        if offset in self.engine.expired_original_offsets
+                    ],
                 },
             )
 
@@ -202,6 +206,6 @@ class AsyncQueue:
             "messages": [message.storage_dict() for message in messages],
             "removed_offsets": [],
             "next_offset": self.engine.next_offset,
-            "expired_original_through": self.engine.expired_original_through,
+            "expired_original_offsets": [],
             "idempotency": idempotency,
         }

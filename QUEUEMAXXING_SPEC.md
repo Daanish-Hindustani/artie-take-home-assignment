@@ -211,9 +211,9 @@ atomic WAL event: recovery produces all copies or none.
 
 `from_offset` must be at least 1 and no greater than `to_offset`; a range may span
 at most 10,000 offsets and may create at most 1,000 messages. Invalid ranges
-return `422 Unprocessable Entity`. If `from_offset` predates the oldest retained
-original offset because history expired, return `410 Gone`. A valid range with
-no replayable originals returns `201 Created` with a count of zero.
+return `422 Unprocessable Entity`. If the range includes an original offset whose
+history expired, return `410 Gone` without creating any copies. A valid range
+with no replayable originals returns `201 Created` with a count of zero.
 
 ### Retention cleanup
 

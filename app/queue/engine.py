@@ -49,7 +49,7 @@ class QueueEngine:
         self.offset_index: dict[int, str] = {}
         self.idempotency: dict[str, tuple[str, str]] = {}
         self.next_offset = 1
-        self.expired_original_through = 0
+        self.expired_original_offsets: set[int] = set()
         self._ready: list[tuple[int, int, str]] = []
         self._delayed: list[tuple[float, int, str]] = []
 
@@ -57,7 +57,7 @@ class QueueEngine:
         return {
             "config": self.config.to_dict(),
             "next_offset": self.next_offset,
-            "expired_original_through": self.expired_original_through,
+            "expired_original_offsets": sorted(self.expired_original_offsets),
             "messages": [
                 self.messages[self.offset_index[offset]].storage_dict()
                 for offset in sorted(self.offset_index)
@@ -104,7 +104,7 @@ class QueueEngine:
                 max_message_bytes=max_message_bytes,
             )
             engine.next_offset = value["next_offset"]
-            engine.expired_original_through = value.get("expired_original_through", 0)
+            engine.expired_original_offsets = set(value.get("expired_original_offsets", []))
             for stored in value["messages"]:
                 engine._add_message(Message.from_storage_dict(stored))
             engine.idempotency = {
@@ -329,15 +329,9 @@ class QueueEngine:
         )
         if len(originals) > 1_000:
             raise ValidationError("replay range may create at most 1000 messages")
-        original_offsets = [
-            message.offset
-            for message in self.messages.values()
-            if message.replayed_from_offset is None and message.redriven_from_message_id is None
-        ]
-        if from_offset <= self.expired_original_through or (
-            original_offsets
-            and from_offset < min(original_offsets)
-            and from_offset < self.next_offset
+        if any(
+            offset in self.expired_original_offsets
+            for offset in range(from_offset, to_offset + 1)
         ):
             raise ReplayRangeExpired("requested history is no longer retained")
         return [
@@ -365,7 +359,7 @@ class QueueEngine:
             message_id = self.offset_index.pop(offset)
             message = self.messages.pop(message_id)
             if message.replayed_from_offset is None and message.redriven_from_message_id is None:
-                self.expired_original_through = max(self.expired_original_through, message.offset)
+                self.expired_original_offsets.add(message.offset)
             if message.idempotency_key is not None:
                 self.idempotency.pop(message.idempotency_key, None)
         return expired_offsets
