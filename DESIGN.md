@@ -77,7 +77,9 @@ delivery fails; a limit of five allows exactly five leases.
 
 Each frame is a 4-byte big-endian body length, 1-byte version, canonical UTF-8
 JSON event, and a 4-byte CRC32 of version plus payload. Events include a contiguous
-sequence number, type, timestamp, and deterministic transition data.
+sequence number, type, timestamp, and the complete changed message records plus
+offset/idempotency metadata needed to apply that transition. Batch replay carries
+all new copies in one frame, making it atomic without rewriting unrelated state.
 
 For a mutation the queue validates, constructs the event, appends it, flushes and
 `fsync`s, and only then applies it to memory. Batch replay is a single event so it
@@ -139,4 +141,3 @@ completion state because acknowledgments are not contiguous.
 Multi-node operation additionally needs a replicated log, leader election,
 fencing epochs, quorum commits, membership changes, and replicated metadata. It
 is not a safe incremental switch on the single-process storage engine.
-

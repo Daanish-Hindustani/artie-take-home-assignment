@@ -53,6 +53,88 @@ class QueueEngine:
         self._ready: list[tuple[int, int, str]] = []
         self._delayed: list[tuple[float, int, str]] = []
 
+    def storage_dict(self) -> dict[str, Any]:
+        return {
+            "config": self.config.to_dict(),
+            "next_offset": self.next_offset,
+            "expired_original_through": self.expired_original_through,
+            "messages": [
+                self.messages[self.offset_index[offset]].storage_dict()
+                for offset in sorted(self.offset_index)
+            ],
+            "idempotency": {
+                key: {"fingerprint": fingerprint, "message_id": message_id}
+                for key, (fingerprint, message_id) in sorted(self.idempotency.items())
+            },
+        }
+
+    def apply_stored_messages(self, stored_messages: list[dict[str, Any]]) -> None:
+        for stored in stored_messages:
+            message = Message.from_storage_dict(stored)
+            previous = self.messages.get(message.id)
+            if previous is not None:
+                self.messages.pop(previous.id)
+                self.offset_index.pop(previous.offset, None)
+            occupying_id = self.offset_index.get(message.offset)
+            if occupying_id is not None and occupying_id != message.id:
+                raise ValidationError("stored message offset is already occupied")
+            self._add_message(message)
+
+    def remove_stored_offsets(self, offsets: list[int]) -> None:
+        for offset in offsets:
+            message_id = self.offset_index.pop(offset, None)
+            if message_id is None:
+                raise ValidationError(f"stored removal references unknown offset {offset}")
+            message = self.messages.pop(message_id)
+            if message.idempotency_key is not None:
+                self.idempotency.pop(message.idempotency_key, None)
+
+    @classmethod
+    def from_storage_dict(
+        cls,
+        value: dict[str, Any],
+        *,
+        clock: Clock = utc_now,
+        max_message_bytes: int = 262_144,
+    ) -> QueueEngine:
+        try:
+            engine = cls(
+                QueueConfig.from_dict(value["config"]),
+                clock=clock,
+                max_message_bytes=max_message_bytes,
+            )
+            engine.next_offset = value["next_offset"]
+            engine.expired_original_through = value.get("expired_original_through", 0)
+            for stored in value["messages"]:
+                engine._add_message(Message.from_storage_dict(stored))
+            engine.idempotency = {
+                key: (entry["fingerprint"], entry["message_id"])
+                for key, entry in value.get("idempotency", {}).items()
+            }
+        except (KeyError, TypeError, ValueError, ValidationError) as exc:
+            raise ValidationError(f"invalid stored queue state: {exc}") from exc
+        if engine.next_offset <= max(engine.offset_index, default=0):
+            raise ValidationError("stored next_offset must exceed all message offsets")
+        for message in engine.messages.values():
+            if message.queue != engine.config.name or message.offset < 1:
+                raise ValidationError("stored message does not belong to this queue")
+            has_lease = message.receipt_handle is not None and message.lease_expires_at is not None
+            if (message.state is MessageState.IN_FLIGHT) != has_lease:
+                raise ValidationError("stored lease fields do not match message state")
+            is_terminal = message.state in {MessageState.COMPLETED, MessageState.DEAD}
+            if is_terminal != (message.terminal_at is not None):
+                raise ValidationError("stored terminal timestamp does not match message state")
+        for key, (fingerprint, message_id) in engine.idempotency.items():
+            mapped_message = engine.messages.get(message_id)
+            if (
+                not isinstance(key, str)
+                or not isinstance(fingerprint, str)
+                or mapped_message is None
+                or mapped_message.idempotency_key != key
+            ):
+                raise ValidationError("stored idempotency mapping is inconsistent")
+        return engine
+
     def enqueue(
         self,
         payload: Any,

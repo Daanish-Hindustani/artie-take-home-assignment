@@ -119,7 +119,53 @@ class Message:
             "terminal_at": _iso(self.terminal_at) if self.terminal_at else None,
         }
 
+    def storage_dict(self) -> dict[str, Any]:
+        value = self.public_dict()
+        value.update(
+            {
+                "receipt_handle": self.receipt_handle,
+                "lease_expires_at": _iso(self.lease_expires_at)
+                if self.lease_expires_at
+                else None,
+                "idempotency_key": self.idempotency_key,
+            }
+        )
+        return value
+
+    @classmethod
+    def from_storage_dict(cls, value: dict[str, Any]) -> Message:
+        try:
+            return cls(
+                id=value["id"],
+                queue=value["queue"],
+                payload=value["payload"],
+                priority=value["priority"],
+                offset=value["offset"],
+                replayed_from_offset=value.get("replayed_from_offset"),
+                redriven_from_message_id=value.get("redriven_from_message_id"),
+                created_at=_parse_datetime(value["created_at"]),
+                available_at=_parse_datetime(value["available_at"]),
+                state=MessageState(value["state"]),
+                delivery_count=value.get("delivery_count", 0),
+                terminal_at=_parse_datetime(value["terminal_at"])
+                if value.get("terminal_at")
+                else None,
+                receipt_handle=value.get("receipt_handle"),
+                lease_expires_at=_parse_datetime(value["lease_expires_at"])
+                if value.get("lease_expires_at")
+                else None,
+                idempotency_key=value.get("idempotency_key"),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValidationError(f"invalid stored message: {exc}") from exc
+
 
 def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
+
+def _parse_datetime(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must include a timezone")
+    return parsed.astimezone(UTC)
