@@ -1,0 +1,2 @@
+"""Queuemaxxing application package."""
+
