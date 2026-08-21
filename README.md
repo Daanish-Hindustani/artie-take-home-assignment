@@ -55,7 +55,8 @@ process, and the data-directory file lock rejects a second server process.
   moves the message to the queue-local dead-letter set.
 
 The full contract is in [QUEUEMAXXING_SPEC.md](QUEUEMAXXING_SPEC.md), and the
-implementation rationale is in [DESIGN.md](DESIGN.md).
+implementation rationale is in [DESIGN.md](DESIGN.md). See [TESTING.md](TESTING.md)
+for automated and manual verification of every component.
 
 ## API tour
 
