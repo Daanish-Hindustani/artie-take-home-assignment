@@ -2,6 +2,6 @@
 
 from app.queue.engine import QueueEngine
 from app.queue.models import Message, MessageState, QueueConfig, QueueOrder
+from app.queue.service import AsyncQueue
 
-__all__ = ["Message", "MessageState", "QueueConfig", "QueueEngine", "QueueOrder"]
-
+__all__ = ["AsyncQueue", "Message", "MessageState", "QueueConfig", "QueueEngine", "QueueOrder"]

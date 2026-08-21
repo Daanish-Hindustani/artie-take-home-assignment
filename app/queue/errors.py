@@ -26,3 +26,6 @@ class InvalidReceiptHandle(QueueError):
 class InvalidState(QueueError):
     code = "invalid_state"
 
+
+class ReplayRangeExpired(QueueError):
+    code = "replay_range_expired"

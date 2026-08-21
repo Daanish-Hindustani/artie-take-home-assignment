@@ -10,7 +10,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.queue.errors import IdempotencyConflict, ValidationError
+from app.queue.errors import (
+    IdempotencyConflict,
+    InvalidReceiptHandle,
+    InvalidState,
+    MessageNotFound,
+    ReplayRangeExpired,
+    ValidationError,
+)
 from app.queue.models import Message, MessageState, QueueConfig, QueueOrder
 
 Clock = Callable[[], datetime]
@@ -42,6 +49,7 @@ class QueueEngine:
         self.offset_index: dict[int, str] = {}
         self.idempotency: dict[str, tuple[str, str]] = {}
         self.next_offset = 1
+        self.expired_original_through = 0
         self._ready: list[tuple[int, int, str]] = []
         self._delayed: list[tuple[float, int, str]] = []
 
@@ -147,11 +155,193 @@ class QueueEngine:
         return page, next_cursor
 
     def counts(self) -> dict[str, int]:
+        self.expire_leases()
         self.promote_due()
         counts = {state.value: 0 for state in MessageState}
         for message in self.messages.values():
             counts[message.state.value] += 1
         return counts
+
+    def lease_next(self, *, visibility_timeout_seconds: int | None = None) -> Message | None:
+        self.expire_leases()
+        timeout = (
+            self.config.default_visibility_timeout_seconds
+            if visibility_timeout_seconds is None
+            else visibility_timeout_seconds
+        )
+        self._bounded("visibility_timeout_seconds", timeout, 1, 43_200)
+        message = self.pop_next_available()
+        if message is None:
+            return None
+        now = self.clock().astimezone(UTC)
+        message.state = MessageState.IN_FLIGHT
+        message.delivery_count += 1
+        message.receipt_handle = f"rcpt_{secrets.token_hex(16)}"
+        message.lease_expires_at = now + timedelta(seconds=timeout)
+        return message
+
+    def acknowledge(self, message_id: str, receipt_handle: str) -> Message:
+        message = self._leased_message(message_id, receipt_handle)
+        now = self.clock().astimezone(UTC)
+        message.state = MessageState.COMPLETED
+        message.terminal_at = now
+        self._clear_lease(message)
+        return message
+
+    def reject(
+        self, message_id: str, receipt_handle: str, *, retry_delay_seconds: int = 0
+    ) -> Message:
+        self._bounded("retry_delay_seconds", retry_delay_seconds, 0, 604_800)
+        message = self._leased_message(message_id, receipt_handle)
+        return self._fail_delivery(message, retry_delay_seconds=retry_delay_seconds)
+
+    def extend_lease(
+        self, message_id: str, receipt_handle: str, *, visibility_timeout_seconds: int
+    ) -> Message:
+        self._bounded("visibility_timeout_seconds", visibility_timeout_seconds, 1, 43_200)
+        message = self._leased_message(message_id, receipt_handle)
+        message.lease_expires_at = self.clock().astimezone(UTC) + timedelta(
+            seconds=visibility_timeout_seconds
+        )
+        return message
+
+    def expire_leases(self) -> list[Message]:
+        now = self.clock().astimezone(UTC)
+        expired = [
+            message
+            for message in self.messages.values()
+            if message.state is MessageState.IN_FLIGHT
+            and message.lease_expires_at is not None
+            and message.lease_expires_at <= now
+        ]
+        expired.sort(key=lambda item: item.offset)
+        for message in expired:
+            self._fail_delivery(message, retry_delay_seconds=0)
+        return expired
+
+    def redrive(self, message_id: str) -> Message:
+        source = self.get_message(message_id)
+        if source.state is not MessageState.DEAD:
+            raise InvalidState("only dead messages can be redriven")
+        return self.enqueue(
+            source.payload,
+            priority=source.priority,
+            delay_seconds=0,
+            redriven_from_message_id=source.id,
+        )[0]
+
+    def replay(self, from_offset: int, to_offset: int) -> list[Message]:
+        self._bounded("from_offset", from_offset, 1, 2**63 - 1)
+        self._bounded("to_offset", to_offset, 1, 2**63 - 1)
+        if from_offset > to_offset or to_offset - from_offset + 1 > 10_000:
+            raise ValidationError("replay range must be ordered and span at most 10000 offsets")
+        originals = sorted(
+            (
+                message
+                for message in self.messages.values()
+                if from_offset <= message.offset <= to_offset
+                and message.replayed_from_offset is None
+                and message.redriven_from_message_id is None
+            ),
+            key=lambda item: item.offset,
+        )
+        if len(originals) > 1_000:
+            raise ValidationError("replay range may create at most 1000 messages")
+        original_offsets = [
+            message.offset
+            for message in self.messages.values()
+            if message.replayed_from_offset is None and message.redriven_from_message_id is None
+        ]
+        if from_offset <= self.expired_original_through or (
+            original_offsets
+            and from_offset < min(original_offsets)
+            and from_offset < self.next_offset
+        ):
+            raise ReplayRangeExpired("requested history is no longer retained")
+        return [
+            self.enqueue(
+                source.payload,
+                priority=source.priority,
+                delay_seconds=0,
+                replayed_from_offset=source.offset,
+            )[0]
+            for source in originals
+        ]
+
+    def cleanup_retention(self) -> list[int]:
+        now = self.clock().astimezone(UTC)
+        expired_offsets = sorted(
+            message.offset
+            for message in self.messages.values()
+            if message.terminal_at is not None
+            and message.terminal_at + timedelta(
+                seconds=self.config.message_retention_seconds
+            )
+            <= now
+        )
+        for offset in expired_offsets:
+            message_id = self.offset_index.pop(offset)
+            message = self.messages.pop(message_id)
+            if message.replayed_from_offset is None and message.redriven_from_message_id is None:
+                self.expired_original_through = max(self.expired_original_through, message.offset)
+            if message.idempotency_key is not None:
+                self.idempotency.pop(message.idempotency_key, None)
+        return expired_offsets
+
+    def get_message(self, message_id: str) -> Message:
+        try:
+            return self.messages[message_id]
+        except KeyError as exc:
+            raise MessageNotFound(f"message {message_id} does not exist") from exc
+
+    def seconds_until_next_transition(self) -> float | None:
+        now = self.clock().astimezone(UTC)
+        deadlines = [
+            message.available_at
+            for message in self.messages.values()
+            if message.state is MessageState.DELAYED
+        ]
+        deadlines.extend(
+            message.lease_expires_at
+            for message in self.messages.values()
+            if message.state is MessageState.IN_FLIGHT and message.lease_expires_at is not None
+        )
+        if not deadlines:
+            return None
+        return max(0.0, min((deadline - now).total_seconds() for deadline in deadlines))
+
+    def _leased_message(self, message_id: str, receipt_handle: str) -> Message:
+        self.expire_leases()
+        message = self.get_message(message_id)
+        if (
+            message.state is not MessageState.IN_FLIGHT
+            or message.receipt_handle is None
+            or not secrets.compare_digest(message.receipt_handle, receipt_handle)
+        ):
+            raise InvalidReceiptHandle("receipt handle is stale, expired, or invalid")
+        return message
+
+    def _fail_delivery(self, message: Message, *, retry_delay_seconds: int) -> Message:
+        now = self.clock().astimezone(UTC)
+        self._clear_lease(message)
+        if message.delivery_count >= self.config.max_delivery_attempts:
+            message.state = MessageState.DEAD
+            message.terminal_at = now
+            return message
+        message.available_at = now + timedelta(seconds=retry_delay_seconds)
+        message.state = (
+            MessageState.DELAYED if retry_delay_seconds > 0 else MessageState.AVAILABLE
+        )
+        if message.state is MessageState.DELAYED:
+            self._push_delayed(message)
+        else:
+            self._push_ready(message)
+        return message
+
+    @staticmethod
+    def _clear_lease(message: Message) -> None:
+        message.receipt_handle = None
+        message.lease_expires_at = None
 
     def _add_message(self, message: Message) -> None:
         if message.id in self.messages or message.offset in self.offset_index:
@@ -213,4 +403,3 @@ class QueueEngine:
     def _bounded(name: str, value: int, minimum: int, maximum: int) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
             raise ValidationError(f"{name} must be an integer from {minimum} through {maximum}")
-
