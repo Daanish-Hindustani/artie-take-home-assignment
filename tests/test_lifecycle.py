@@ -198,3 +198,48 @@ async def test_long_poll_wakes_when_delay_becomes_eligible() -> None:
     published, _ = await service.publish("later", delay_seconds=1)
     received = await service.receive(wait_timeout_seconds=2)
     assert received is published
+
+
+@pytest.mark.asyncio
+async def test_ack_at_or_after_expiry_deterministically_loses_to_expiration() -> None:
+    clock = FakeClock()
+    service = AsyncQueue(lifecycle_queue(clock=clock))
+    message, _ = await service.publish("work")
+    await service.receive(visibility_timeout_seconds=1)
+    receipt = message.receipt_handle or ""
+    clock.advance(1)
+
+    results = await asyncio.gather(
+        service.acknowledge(message.id, receipt), service.receive(), return_exceptions=True
+    )
+    assert any(isinstance(result, InvalidReceiptHandle) for result in results)
+    assert service.engine.get_message(message.id).state is MessageState.IN_FLIGHT
+    assert service.engine.get_message(message.id).delivery_count == 2
+
+
+class BlockingJournal:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def append(self, event_type: str, data: dict[str, object]) -> None:
+        self.started.set()
+        await self.release.wait()
+
+
+@pytest.mark.asyncio
+async def test_slow_disk_write_does_not_block_an_unrelated_queue() -> None:
+    journal = BlockingJournal()
+    slow = AsyncQueue(lifecycle_queue(), journal=journal)
+    fast = AsyncQueue(
+        QueueEngine(
+            QueueConfig(name="fast", order=QueueOrder.FIFO, priority_enabled=False)
+        )
+    )
+
+    slow_publish = asyncio.create_task(slow.publish("slow"))
+    await journal.started.wait()
+    fast_message, _ = await asyncio.wait_for(fast.publish("fast"), timeout=0.1)
+    assert fast_message.payload == "fast"
+    journal.release.set()
+    await slow_publish
