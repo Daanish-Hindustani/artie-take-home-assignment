@@ -1,0 +1,2 @@
+"""Queuemaxxing example worker."""
+
